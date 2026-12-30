@@ -236,12 +236,6 @@ h2 {
     min-width: 0;
 }
 
-@media (min-width: 1001px) {
-    .mix_wrap.expanded {
-        grid-column: span 2;
-    }
-}
-
 .mix_wrap > .container {
     flex: 1 1 0;
     min-width: 0;
@@ -544,9 +538,64 @@ h2 {
     opacity: 1;
 }
 
-// Size the wrapper (and its ring) to the card + panel instead of the full grid span
-.mix_wrap.expanded {
-    justify-self: start;
+// Opened mix: lifted out of the grid and centered over a blurred backdrop
+.tracklist_backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 250;
+    background: rgba(8, 2, 14, 0.45);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+}
+
+.mix_wrap.lifted {
+    position: fixed;
+    inset: 0;
+    z-index: 251;
+    margin: auto;
     width: fit-content;
-    max-width: 100%;
+    height: var(--card-h);
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100vh - 2rem);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+}
+
+// Full-screen on mobile: card on top, scrollable tracklist below
+@media (max-width: 1000px) {
+    .mix_wrap.lifted {
+        --mix-radius: 0;
+        display: flex;
+        flex-direction: column;
+        width: auto;
+        height: auto;
+        max-width: none;
+        max-height: none;
+        margin: 0;
+        overflow: hidden;
+    }
+
+    .mix_wrap.lifted > .container {
+        flex: 0 0 auto !important;
+        width: 100% !important;
+        height: auto !important;
+        max-width: none;
+    }
+
+    // No radius transition: the wrapper's animated radius does the rounding while it flies
+    .mix_wrap > .container {
+        transition: transform 0.3s, box-shadow 0.3s, background-color 0.3s, border-color 0.3s;
+    }
+
+    .mix_wrap.lifted .image {
+        display: block;
+        width: 100%;
+        max-height: 45vh;
+        object-fit: cover;
+    }
+
+    .mix_wrap.lifted.open > .tracklist_panel {
+        flex: 1 1 0;
+        height: auto;
+        min-height: 0;
+    }
 }
