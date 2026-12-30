@@ -538,11 +538,12 @@ h2 {
     opacity: 1;
 }
 
-// Opened mix: lifted out of the grid and centered over a blurred backdrop
+// Opened mix: lifted out of the grid and centered over a blurred backdrop.
+// On desktop both sit just under the header (z-index 100) so search and global controls stay usable.
 .tracklist_backdrop {
     position: fixed;
     inset: 0;
-    z-index: 250;
+    z-index: 97;
     background: rgba(8, 2, 14, 0.45);
     -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);
@@ -551,7 +552,7 @@ h2 {
 .mix_wrap.lifted {
     position: fixed;
     inset: 0;
-    z-index: 251;
+    z-index: 98;
     margin: auto;
     width: fit-content;
     height: var(--card-h);
@@ -560,9 +561,14 @@ h2 {
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
 }
 
-// Full-screen on mobile: card on top, scrollable tracklist below
+// Full-screen on mobile: card on top, scrollable tracklist below; covers the header too
 @media (max-width: 1000px) {
+    .tracklist_backdrop {
+        z-index: 250;
+    }
+
     .mix_wrap.lifted {
+        z-index: 251;
         --mix-radius: 0;
         display: flex;
         flex-direction: column;
