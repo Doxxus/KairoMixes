@@ -285,13 +285,22 @@
         palettes = {};
         for (const id in palette_params) palettes[id] = BuildPalette(palette_params[id], $dark_mode);
     }
-    let expanded_mix_id: number | null = null;
+    // lifted_mix_id: card is pulled out of the grid and shown as a modal; open_mix_id: its tracklist panel is open;
+    // slot_mix_id: a placeholder marks the grid slot the card is flying back to.
+    let lifted_mix_id: number | null = null;
+    let slot_mix_id: number | null = null;
+    let show_backdrop = false;
     let card_size: { w: number; h: number } | null = null;
-    let collapse_timer: ReturnType<typeof setTimeout> | undefined;
+    let modal_busy = false;
+    let modal_run = 0;
+
+    const FLY_MS = 450;
+    const FLY_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+    const IsMobileLayout = () => window.matchMedia('(max-width: 1000px)').matches;
 
     // Applies a layout change and slides the other cards from their old positions to their new ones.
-    async function Reflow(change: () => void) {
-        const wraps = Array.from(document.querySelectorAll<HTMLElement>('.mix_wrap'));
+    async function Reflow(change: () => void, skip?: HTMLElement) {
+        const wraps = Array.from(document.querySelectorAll<HTMLElement>('.mix_wrap')).filter((wrap) => wrap !== skip);
         const before = wraps.map((wrap) => wrap.getBoundingClientRect());
 
         change();
@@ -309,39 +318,120 @@
         });
     }
 
+    // Instantly drops any modal state (no animation), cancelling in-flight animations.
+    function ResetModal() {
+        modal_run++;
+        modal_busy = false;
+        show_backdrop = false;
+        open_mix_id = null;
+        lifted_mix_id = null;
+        slot_mix_id = null;
+        card_size = null;
+        document.querySelectorAll<HTMLElement>('.mix_wrap').forEach((wrap) => wrap.getAnimations().forEach((a) => a.cancel()));
+    }
+
     // The pinned cover size goes stale when the viewport changes, so close any open tracklist.
     let last_inner_width = typeof window !== 'undefined' ? window.innerWidth : 0;
     function OnWindowResize() {
         if (window.innerWidth === last_inner_width) return;
         last_inner_width = window.innerWidth;
-        if (open_mix_id === null && expanded_mix_id === null) return;
-        clearTimeout(collapse_timer);
+        if (open_mix_id !== null || lifted_mix_id !== null) ResetModal();
+    }
+
+    function OnKeydown(e: KeyboardEvent) {
+        OnEscapeKeydown(e);
+        OnVolumeKeydown(e);
+    }
+
+    function OnEscapeKeydown(e: KeyboardEvent) {
+        if (e.key === 'Escape' && open_mix_id !== null && !e.defaultPrevented) CloseTracklist(open_mix_id);
+    }
+
+    function GetWrap(mix_id: number) {
+        return document.getElementById('b' + mix_id)?.parentElement as HTMLElement;
+    }
+
+    // Mobile animates the box itself (it fills the screen); desktop only needs to translate it.
+    // round_from: the start of the flight is the rounded grid card (opening); otherwise the end is.
+    function FlyKeyframes(from: DOMRect, to: DOMRect, mobile: boolean, round_from = false): Keyframe[] {
+        if (mobile) {
+            const box = (r: DOMRect, radius: string) => ({ top: `${r.top}px`, left: `${r.left}px`, width: `${r.width}px`, height: `${r.height}px`, borderRadius: radius });
+            return [box(from, round_from ? '0.9rem' : '0'), box(to, round_from ? '0' : '0.9rem')];
+        }
+        const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+        const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+        return [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }];
+    }
+
+    async function OpenTracklist(mix_id: number) {
+        const wrap = GetWrap(mix_id);
+        const card = document.getElementById('b' + mix_id) as HTMLElement;
+        const mobile = IsMobileLayout();
+        const run = ++modal_run;
+        const first = wrap.getBoundingClientRect();
+
+        modal_busy = true;
+        panel_settle_at = performance.now() + FLY_MS + 50;
+        await Reflow(() => {
+            // Pin the cover size so it doesn't change once it leaves the grid.
+            card_size = { w: card.offsetWidth, h: card.offsetHeight };
+            lifted_mix_id = mix_id;
+            open_mix_id = mix_id;
+            show_backdrop = true;
+        }, wrap);
+        if (run !== modal_run) return;
+
+        const fly = wrap.animate(FlyKeyframes(first, wrap.getBoundingClientRect(), mobile, true), { duration: FLY_MS, easing: FLY_EASING });
+        ScrollToPlayingTrack(mix_id);
+        await fly.finished.catch(() => {});
+        if (run === modal_run) modal_busy = false;
+    }
+
+    async function CloseTracklist(mix_id: number) {
+        if (modal_busy || open_mix_id !== mix_id) return;
+        const wrap = GetWrap(mix_id);
+        const mobile = IsMobileLayout();
+        const run = ++modal_run;
+
+        modal_busy = true;
+        show_backdrop = false;
+        // On desktop the tracklist folds away first; on mobile it is clipped as the card shrinks.
+        if (!mobile) {
+            open_mix_id = null;
+            await sleep(PANEL_MS + 30);
+            if (run !== modal_run) return;
+        }
+
+        const from = wrap.getBoundingClientRect();
+        await Reflow(() => { slot_mix_id = mix_id; }, wrap);
+        if (run !== modal_run) return;
+
+        const slot_rect = (document.getElementById('slot' + mix_id) as HTMLElement).getBoundingClientRect();
+        const keyframes = mobile ? FlyKeyframes(from, slot_rect, true) : FlyKeyframes(slot_rect, from, false).reverse();
+        const fly = wrap.animate(keyframes, { duration: FLY_MS, easing: FLY_EASING, fill: 'forwards' });
+        await fly.finished.catch(() => {});
+        if (run !== modal_run) return;
+
         open_mix_id = null;
-        expanded_mix_id = null;
+        lifted_mix_id = null;
+        slot_mix_id = null;
         card_size = null;
+        await tick();
+        fly.cancel();
+        modal_busy = false;
     }
 
     function ToggleTracklist(mix_id: number) {
         if (tracklists.length < mix_id) return;
 
-        clearTimeout(collapse_timer);
-
+        if (modal_busy && lifted_mix_id === mix_id) return;
         if (open_mix_id === mix_id) {
-            open_mix_id = null;
-            collapse_timer = setTimeout(() => {
-                Reflow(() => { expanded_mix_id = null; card_size = null; });
-            }, PANEL_MS);
+            CloseTracklist(mix_id);
             return;
         }
 
-        const card = document.getElementById('b' + mix_id) as HTMLElement;
-        panel_settle_at = performance.now() + PANEL_MS + 50;
-        Reflow(() => {
-            // Pin the cover size so it doesn't shrink when its grid cell grows.
-            card_size = { w: card.offsetWidth, h: card.offsetHeight };
-            expanded_mix_id = mix_id;
-            open_mix_id = mix_id;
-        }).then(() => ScrollToPlayingTrack(mix_id));
+        if (open_mix_id !== null || lifted_mix_id !== null) ResetModal();
+        OpenTracklist(mix_id);
     }
 
     // The panel's width/height animate open, so text wraps differently until it settles;
@@ -513,13 +603,21 @@
     }
 </script>
 
-<svelte:window on:resize={OnWindowResize} on:keydown|capture={OnVolumeKeydown} on:pagehide={SavePlayback} />
+<svelte:window on:resize={OnWindowResize} on:keydown|capture={OnKeydown} on:pagehide={SavePlayback} />
+
+{#if show_backdrop}
+    <div class="tracklist_backdrop" role="presentation" transition:fade={{ duration: 300 }}
+        on:click={() => { if (open_mix_id !== null) CloseTracklist(open_mix_id); }}></div>
+{/if}
 
 <main class="inner_layout">
     {#each mix_data as mix}
-        <div class="mix_wrap" class:playing={mix.playing} style={palettes[mix.id] ?? ''} class:open={open_mix_id === mix.id} class:expanded={expanded_mix_id === mix.id}>
+        {#if slot_mix_id === mix.id}
+            <div class="mix_slot" id="slot{mix.id}" style="height:{card_size?.h ?? 0}px"></div>
+        {/if}
+        <div class="mix_wrap" class:playing={mix.playing} style="{palettes[mix.id] ?? ''};{lifted_mix_id === mix.id && card_size ? `--card-h:${card_size.h}px` : ''}" class:open={open_mix_id === mix.id} class:lifted={lifted_mix_id === mix.id}>
         <button class="container" id="b{mix.id}"
-            style={expanded_mix_id === mix.id && card_size ? `width:${card_size.w}px;height:${card_size.h}px;flex:none` : ''}  on:click="{() => TogglePlayMix(mix)}">
+            style={lifted_mix_id === mix.id && card_size ? `width:${card_size.w}px;height:${card_size.h}px;flex:none` : ''}  on:click="{() => TogglePlayMix(mix)}">
             <div class="title"><h1>{mix.name.toUpperCase()}</h1></div>
             <img class="image" crossorigin="anonymous" src={mix.cover_path} alt="" on:load={(e) => OnCoverLoad(mix.id, e)} on:error={OnCoverError}>
             <ul class="playing_track_list" id="playing_tracks{mix.id}" >
